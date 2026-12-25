@@ -1,0 +1,235 @@
+{
+  "name": "ctags-insight",
+  "displayName": "Ctags Insight（Source Insight 风格导航）",
+  "description": "基于 ctags 的 Source Insight 风格项目导航：添加目录、Sync 同步、全项目符号/文件搜索、文件大纲与点击跳转。",
+  "version": "1.0.0",
+  "publisher": "local-dev",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LorneWang19/ctags-insight.git"
+  },
+  "homepage": "https://github.com/LorneWang19/ctags-insight#readme",
+  "bugs": {
+    "url": "https://github.com/LorneWang19/ctags-insight/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Navigation",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "ctags",
+    "source insight",
+    "symbol search",
+    "navigate",
+    "tags"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:ctagsInsight.sidebar",
+    "onCommand:ctagsInsight.sync",
+    "onCommand:ctagsInsight.addDirectory",
+    "onCommand:ctagsInsight.openExplorer",
+    "onCommand:ctagsInsight.diagnostics"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "ctagsInsight.sync",
+        "title": "Sync Project",
+        "category": "Ctags Insight",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "ctagsInsight.addDirectory",
+        "title": "Add Directory...",
+        "category": "Ctags Insight",
+        "icon": "$(folder-add)"
+      },
+      {
+        "command": "ctagsInsight.openExplorer",
+        "title": "Show Explorer",
+        "category": "Ctags Insight",
+        "icon": "$(search)"
+      },
+      {
+        "command": "ctagsInsight.gotoSymbol",
+        "title": "Go To Symbol",
+        "category": "Ctags Insight"
+      },
+      {
+        "command": "ctagsInsight.rebuild",
+        "title": "Rebuild Index",
+        "category": "Ctags Insight"
+      },
+      {
+        "command": "ctagsInsight.quickOpenFile",
+        "title": "Quick Open File (Index)",
+        "category": "Ctags Insight"
+      },
+      {
+        "command": "ctagsInsight.quickOpenSymbol",
+        "title": "Quick Open Symbol (Index)",
+        "category": "Ctags Insight"
+      },
+      {
+        "command": "ctagsInsight.showOutline",
+        "title": "Show File Outline",
+        "category": "Ctags Insight"
+      },
+      {
+        "command": "ctagsInsight.diagnostics",
+        "title": "Diagnostics (Show Logs)",
+        "category": "Ctags Insight"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ctags-insight",
+          "title": "Ctags Insight",
+          "icon": "resources/insight.svg"
+        }
+      ]
+    },
+    "views": {
+      "ctags-insight": [
+        {
+          "id": "ctagsInsight.sidebar",
+          "name": "Source Insight",
+          "type": "webview"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "ctagsInsight.addDirectory",
+          "when": "view == ctagsInsight.sidebar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ctagsInsight.sync",
+          "when": "view == ctagsInsight.sidebar",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ctagsInsight.gotoSymbol",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "ctagsInsight.sync",
+        "key": "ctrl+alt+y",
+        "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "ctagsInsight.quickOpenFile",
+        "key": "ctrl+alt+p",
+        "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "ctagsInsight.quickOpenSymbol",
+        "key": "ctrl+alt+t",
+        "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "ctagsInsight.showOutline",
+        "key": "ctrl+alt+o",
+        "when": "workspaceFolderCount > 0"
+      }
+    ],
+    "configuration": {
+      "title": "Ctags Insight",
+      "properties": {
+        "ctagsInsight.ctagsPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to Universal Ctags or Exuberant Ctags executable. Leave empty for auto-detection."
+        },
+        "ctagsInsight.excludePatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**",
+            "**/dist/**",
+            "**/build/**",
+            "**/out/**",
+            "**/__pycache__/**",
+            "**/*.min.js"
+          ],
+          "description": "Glob patterns excluded from directory scanning and tags generation."
+        },
+        "ctagsInsight.autoSync": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically sync the tag index when files in added directories are saved, created or deleted."
+        },
+        "ctagsInsight.autoSyncDelay": {
+          "type": "number",
+          "default": 1200,
+          "description": "Debounce delay in milliseconds for automatic sync."
+        },
+        "ctagsInsight.maxResults": {
+          "type": "number",
+          "default": 500,
+          "description": "Maximum number of results shown in the symbol / file search panel."
+        },
+        "ctagsInsight.referencesMode": {
+          "type": "string",
+          "enum": [
+            "both",
+            "tags",
+            "text"
+          ],
+          "default": "both",
+          "description": "How Find All References works: tags only, text search only, or both merged."
+        },
+        "ctagsInsight.caseSensitiveSearch": {
+          "type": "boolean",
+          "default": false,
+          "description": "Case sensitive symbol / file search in the side panel."
+        },
+        "ctagsInsight.extraCtagsArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra command line arguments passed to ctags (for example --langmap=...)."
+        },
+        "ctagsInsight.fallbackScanner": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use a lightweight built-in regex scanner when ctags is not installed."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node test/selftest.js",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.6.0"
+  }
+}
