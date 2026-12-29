@@ -8,3 +8,4 @@ test-fixture/**
 .gitignore
 tsconfig.json
 node_modules/**
+**/*.miora

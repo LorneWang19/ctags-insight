@@ -2,7 +2,7 @@
   "name": "ctags-insight",
   "displayName": "Ctags Insight（Source Insight 风格导航）",
   "description": "基于 ctags 的 Source Insight 风格项目导航：添加目录、Sync 同步、全项目符号/文件搜索、文件大纲与点击跳转。",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "local-dev",
   "license": "MIT",
   "repository": {

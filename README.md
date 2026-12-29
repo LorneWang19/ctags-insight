@@ -20,10 +20,10 @@
 
 ### 方式一：安装 VSIX
 
-在 VS Code 扩展面板点 `… → Install from VSIX…`，选择 `ctags-insight-1.0.0.vsix`；或命令行：
+在 VS Code 扩展面板点 `… → Install from VSIX…`，选择 `ctags-insight-1.0.1.vsix`；或命令行：
 
 ```bash
-code --install-extension "path/to/ctags-insight-1.0.0.vsix" --force
+code --install-extension "path/to/ctags-insight-1.0.1.vsix" --force
 ```
 
 > 注意：`--force` 必须放在 VSIX 路径**后面**，否则 VS Code 会忽略安装。
