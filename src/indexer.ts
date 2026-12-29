@@ -2,9 +2,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ProjectSettings } from './config';
-import { detectCtags, parseTagsContent, runCtags, CtagsInfo } from './ctags';
+import { detectCtags, parseTagsContent, runCtags, tagLineFile, toRelativePath, CtagsInfo } from './ctags';
 import { fallbackScan, isExcluded, globToRegExp, scanFileContent } from './fallback';
-import { IndexStats, SearchOptions, TagSymbol } from './types';
+import { IndexStats, SearchOptions, SyncProgress, SyncProgressListener, TagSymbol } from './types';
 import { log } from './logger';
 
 const TEXT_EXTENSIONS = new Set([
@@ -124,18 +124,58 @@ export class CtagsIndexer implements vscode.Disposable {
   }
 
   /** Rebuild the symbol index from the configured directories. */
-  sync(reason?: string): Promise<IndexStats> {
+  sync(reason?: string, onProgress?: SyncProgressListener): Promise<IndexStats> {
     if (this.syncPromise) {
       return this.syncPromise;
     }
-    this.syncPromise = this.doSync(reason).finally(() => {
+    this.syncPromise = this.doSync(reason, onProgress).finally(() => {
       this.syncPromise = undefined;
     });
     return this.syncPromise;
   }
 
-  private async doSync(reason?: string): Promise<IndexStats> {
+  private async doSync(reason?: string, onProgress?: SyncProgressListener): Promise<IndexStats> {
     log('INFO', `sync start (${reason || 'auto'})`);
+    let totalFiles = 0;
+    let seenFiles = 0;
+    let symbolsSeen = 0;
+    let lastReport = 0;
+    let lastFile = '';
+    const report = (
+      phase: SyncProgress['phase'],
+      currentFile?: string,
+      force = false
+    ): void => {
+      if (!onProgress) {
+        return;
+      }
+      const now = Date.now();
+      if (!force && currentFile === lastFile && now - lastReport < 100) {
+        return;
+      }
+      lastReport = now;
+      lastFile = currentFile || '';
+      const ratio = totalFiles > 0 ? Math.min(1, seenFiles / totalFiles) : 0;
+      const percentage = phase === 'scanning'
+        ? Math.min(10, Math.round(ratio * 10))
+        : phase === 'indexing'
+          ? Math.round(10 + ratio * 85)
+          : 100;
+      onProgress({
+        phase,
+        message: phase === 'scanning'
+          ? '正在扫描项目文件'
+          : phase === 'indexing'
+            ? '正在建立符号索引'
+            : '正在完成同步',
+        currentFile,
+        processedFiles: seenFiles,
+        totalFiles,
+        symbols: symbolsSeen,
+        percentage
+      });
+    };
+
     const cfg = this.settings.load();
     const directories = cfg.directories.map(d => this.settings.normalizeDirectory(d));
     const excludes = Array.from(new Set([...this.settings.excludePatterns, ...(cfg.excludePatterns || [])]));
@@ -155,13 +195,21 @@ export class CtagsIndexer implements vscode.Disposable {
       this.replaceSymbols([]);
       this.files = [];
       this.stats = nextStats;
+      report('finalizing', undefined, true);
       this._onDidUpdate.fire(this.stats);
       return this.stats;
     }
 
     // Collect file list first (Source Insight-like project files)
-    this.files = this.scanFiles(absDirectories, excludes);
-    nextStats.fileCount = this.files.length;
+    this.files = this.scanFiles(absDirectories, excludes, file => {
+      seenFiles++;
+      report('scanning', file);
+    });
+    totalFiles = this.files.length;
+    seenFiles = 0;
+    lastFile = '';
+    nextStats.fileCount = totalFiles;
+    report('indexing', undefined, true);
 
     let symbols: TagSymbol[] = [];
     const config = vscode.workspace.getConfiguration('ctagsInsight');
@@ -182,9 +230,25 @@ export class CtagsIndexer implements vscode.Disposable {
           ...excludes.map(p => `--exclude=${ctagsExcludePattern(p)}`)
         ];
         const relDirectories = Array.from(new Set(directories.map(d => d.replace(/\\/g, '/'))));
-        await runCtags(ctags.path, relDirectories, tagsFile, ctagsArgs, this.settings.workspaceRoot);
-        const content = await fs.promises.readFile(tagsFile, 'utf8');
-        symbols = parseTagsContent(content, this.settings.workspaceRoot);
+        const trackedFiles = new Set<string>();
+        const streamed = await runCtags(
+          ctags.path, relDirectories, tagsFile, ctagsArgs,
+          this.settings.workspaceRoot,
+          line => {
+            symbolsSeen++;
+            const rawFile = tagLineFile(line);
+            if (!rawFile) {
+              return;
+            }
+            const file = toRelativePath(rawFile, this.settings.workspaceRoot);
+            if (!trackedFiles.has(file)) {
+              trackedFiles.add(file);
+              seenFiles++;
+            }
+            report('indexing', file);
+          }
+        );
+        symbols = parseTagsContent(streamed.stdout, this.settings.workspaceRoot);
         // Drop file-name pseudo tags and files that are excluded (ctags -R may still traverse them)
         symbols = symbols.filter(s => s.kind !== 'F' && !isExcluded(s.file, excludes));
       } catch (err) {
@@ -192,7 +256,11 @@ export class CtagsIndexer implements vscode.Disposable {
         nextStats.error = `ctags 执行失败: ${msg}`;
         console.error('[Ctags Insight]', nextStats.error);
         if (config.get<boolean>('fallbackScanner', true)) {
-          symbols = fallbackScan(absDirectories, excludes, this.settings.workspaceRoot);
+          seenFiles = 0;
+          symbols = fallbackScan(absDirectories, excludes, this.settings.workspaceRoot, file => {
+            seenFiles++;
+            report('indexing', file);
+          });
           nextStats.engine = 'fallback';
           nextStats.error = `ctags 执行失败，已切换内置扫描器: ${msg}`;
         }
@@ -200,11 +268,15 @@ export class CtagsIndexer implements vscode.Disposable {
     } else if (config.get<boolean>('fallbackScanner', true)) {
       nextStats.engine = 'fallback';
       nextStats.error = '未检测到 ctags，已使用内置轻量扫描器（安装 Universal Ctags 可获得完整符号索引）';
-      symbols = fallbackScan(absDirectories, excludes, this.settings.workspaceRoot);
+      symbols = fallbackScan(absDirectories, excludes, this.settings.workspaceRoot, file => {
+        seenFiles++;
+        report('indexing', file);
+      });
     } else {
       nextStats.error = '未检测到 ctags，请安装 Universal Ctags 或配置 ctagsInsight.ctagsPath';
     }
 
+    report('finalizing', undefined, true);
     this.replaceSymbols(symbols);
     nextStats.symbolCount = symbols.length;
     nextStats.fileCount = this.files.length;
@@ -235,7 +307,11 @@ export class CtagsIndexer implements vscode.Disposable {
     }
   }
 
-  private scanFiles(absDirectories: string[], excludes: string[]): string[] {
+  private scanFiles(
+    absDirectories: string[],
+    excludes: string[],
+    onFile?: (file: string) => void
+  ): string[] {
     const result = new Set<string>();
     const visited = new Set<string>();
     const queue = [...absDirectories];
@@ -267,6 +343,7 @@ export class CtagsIndexer implements vscode.Disposable {
           queue.push(abs);
         } else if (entry.isFile()) {
           result.add(rel);
+          if (onFile) { onFile(rel); }
         }
       }
     }

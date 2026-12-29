@@ -37,6 +37,7 @@
     "onCommand:ctagsInsight.diagnostics"
   ],
   "main": "./out/extension.js",
+  "icon": "resources/insight-color.png",
   "contributes": {
     "commands": [
       {

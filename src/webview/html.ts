@@ -779,9 +779,9 @@ const ADDDIR_JS = `
     });
 
     const icon = document.createElement('span');
-    icon.textContent = '📁';
+    icon.textContent = node.isRoot ? '🗂' : '📁';
     const label = document.createElement('span');
-    label.className = 'tree-label';
+    label.className = node.isRoot ? 'tree-label tree-root' : 'tree-label';
     label.textContent = node.name;
     label.title = rel;
     label.addEventListener('click', function () { caret.click(); });
@@ -831,6 +831,7 @@ const ADDDIR_JS = `
   $('btn-ok').addEventListener('click', function () { apply(); });
   $('btn-cancel').addEventListener('click', function () { post({ type: 'closeAddDirectory' }); });
   $('btn-sync').addEventListener('click', function () { apply(); });
+  $('btn-browse').addEventListener('click', function () { post({ type: 'browseDirectories' }); });
   $('btn-select-all').addEventListener('click', function () {
     const rootNodes = nodeCache.get('__root__') || [];
     rootNodes.forEach(function (n) { selected.add(relOf(n)); });
@@ -859,6 +860,17 @@ const ADDDIR_JS = `
         nodeCache.set(msg.path, msg.nodes);
       }
       renderTree();
+    } else if (msg.type === 'addRoots') {
+      const roots = nodeCache.get('__root__') || [];
+      const seen = new Set(roots.map(function (n) { return String(n.path).toLowerCase(); }));
+      (msg.nodes || []).forEach(function (n) {
+        const key = String(n.path).toLowerCase();
+        if (!seen.has(key)) { roots.push(n); seen.add(key); }
+      });
+      nodeCache.set('__root__', roots);
+      (msg.selected || []).forEach(function (dir) { selected.add(dir); });
+      renderSelected();
+      renderTree();
     } else if (msg.type === 'status') {
       $('status-text').textContent = msg.text;
     }
@@ -877,7 +889,8 @@ const ADDDIR_BODY = `
 
   <div class="si-toolbar">
     <input class="si-input" id="dir-search" type="text" placeholder="Filter directories..." spellcheck="false">
-    <button class="si-btn" id="btn-select-all">Select Top-Level</button>
+    <button class="si-btn" id="btn-browse" title="Browse for a directory outside the workspace">Browse...</button>
+    <button class="si-btn" id="btn-select-all">Select Roots</button>
     <button class="si-btn" id="btn-clear">Clear</button>
   </div>
 
@@ -914,6 +927,7 @@ export function addDirectoryHtml(webview: vscode.Webview, nonce: string): string
     .tree-node:hover { background: var(--si-hover); }
     .tree-caret { width:12px; text-align:center; color:var(--si-muted); flex:none; }
     .tree-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--si-font); cursor:pointer; }
+    .tree-root { font-weight:700; }
     .tree-node input[type=checkbox] { margin:0; flex:none; }
   </style>
 </head>

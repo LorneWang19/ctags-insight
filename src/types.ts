@@ -56,6 +56,21 @@ export interface SearchOptions {
   kindFilter?: string;
 }
 
+/** Progress reported while scanning / rebuilding the project index. */
+export interface SyncProgress {
+  phase: 'scanning' | 'indexing' | 'finalizing';
+  message: string;
+  /** Relative path of the file currently being processed */
+  currentFile?: string;
+  processedFiles: number;
+  totalFiles: number;
+  symbols: number;
+  /** 0 - 100 */
+  percentage: number;
+}
+
+export type SyncProgressListener = (progress: SyncProgress) => void;
+
 export interface SidebarState extends IndexStats {
   directories: string[];
   excludePatterns: string[];
@@ -93,6 +108,7 @@ export type WebviewOutboundMessage =
   | { type: 'status'; text: string; busy?: boolean }
   | { type: 'error'; message: string }
   | { type: 'directoryNodes'; nodes: DirectoryNode[]; path: string }
+  | { type: 'addRoots'; nodes: DirectoryNode[]; selected: string[] }
   | { type: 'addDirectoryResult'; added: string[]; removed: string[] };
 
 export interface DirectoryNode {
@@ -100,9 +116,11 @@ export interface DirectoryNode {
   path: string;
   /** Display name */
   name: string;
-  /** Relative path from workspace root (or absolute if outside) */
+  /** Relative path from primary workspace root (or absolute if outside) */
   relative: string;
   isDirectory: boolean;
+  /** True for workspace root / externally browsed top-level nodes */
+  isRoot?: boolean;
   /** Whether this directory is currently in the project */
   inProject: boolean;
   /** Whether a descendant directory is in the project */

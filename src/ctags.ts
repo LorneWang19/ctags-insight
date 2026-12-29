@@ -2,6 +2,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { TagSymbol } from './types';
 
 const KIND_NAMES: Record<string, string> = {
@@ -136,28 +137,30 @@ export interface RunCtagsResult {
   stderr: string;
 }
 
-/** Run ctags over the given absolute directories and write a tags file. */
+/** Run ctags over the given directories and write a tags file (or stream lines via onLine). */
 export function runCtags(
   ctagsPath: string,
   directories: string[],
   tagsFile: string,
   extraArgs: string[],
-  workspaceRoot: string
+  workspaceRoot: string,
+  onLine?: (line: string) => void
 ): Promise<RunCtagsResult> {
   // --c++-kinds=+p enables function prototypes so header-only declarations are indexed
   // (Universal Ctags disables `p` by default; Exuberant uses the same --c++-kinds option).
+  const target = onLine ? '-' : tagsFile;
   const baseArgs = [
     '--fields=+nSiKltz',
     '--extras=+qf',
     '--c++-kinds=+p',
     '--sort=yes',
-    '-f', tagsFile,
+    '-f', target,
     '-R'
   ];
   const argSets = [
     [...baseArgs, ...extraArgs, ...directories],
     // Safe fallback for older Exuberant Ctags builds
-    ['--fields=+nS', '--c++-kinds=+p', '-f', tagsFile, '-R', ...directories]
+    ['--fields=+nS', '--c++-kinds=+p', '-f', target, '-R', ...directories]
   ];
 
   const tryRun = (args: string[], index: number): Promise<RunCtagsResult> => {
@@ -165,11 +168,38 @@ export function runCtags(
       const child = cp.spawn(ctagsPath, args, { windowsHide: true, cwd: workspaceRoot });
       let stdout = '';
       let stderr = '';
-      child.stdout.on('data', d => (stdout += d.toString()));
+      const decoder = new StringDecoder('utf8');
+      let pending = '';
+      const emitLine = (line: string): void => {
+        if (!onLine || !line) {
+          return;
+        }
+        try {
+          onLine(line);
+        } catch {
+          // progress reporting must never fail the indexing run
+        }
+      };
+      child.stdout.on('data', d => {
+        const text = decoder.write(d);
+        stdout += text;
+        if (onLine) {
+          pending += text;
+          let idx: number;
+          while ((idx = pending.indexOf('\n')) >= 0) {
+            emitLine(pending.slice(0, idx).replace(/\r$/, ''));
+            pending = pending.slice(idx + 1);
+          }
+        }
+      });
+      child.stdout.on('end', () => {
+        pending += decoder.end();
+        emitLine(pending.replace(/\r$/, ''));
+      });
       child.stderr.on('data', d => (stderr += d.toString()));
       child.on('error', err => reject(err));
       child.on('close', code => {
-        if (code === 0 && fs.existsSync(tagsFile)) {
+        if (code === 0 && (onLine || fs.existsSync(tagsFile))) {
           resolve({ tagsFile, stdout, stderr });
         } else if (index + 1 < argSets.length) {
           tryRun(argSets[index + 1], index + 1).then(resolve, reject);
@@ -294,15 +324,32 @@ function unescapeTag(value: string): string {
   return value.replace(/\\t/g, '\t').replace(/\\r/g, '\r').replace(/\\n/g, '\n').replace(/\\\\/g, '\\');
 }
 
-function toRelativePath(rawFile: string, root: string): string {
-  if (path.isAbsolute(rawFile)) {
-    const normalized = rawFile.replace(/\\/g, '/');
-    if (normalized.toLowerCase().startsWith(root.toLowerCase() + '/')) {
-      return normalized.slice(root.length + 1);
-    }
-    return normalized;
+/** Extract the file field from a raw ctags line (for progress reporting). */
+export function tagLineFile(line: string): string | undefined {
+  const first = line.indexOf('\t');
+  if (first < 0 || line.startsWith('!')) {
+    return undefined;
   }
-  return rawFile;
+  const second = line.indexOf('\t', first + 1);
+  if (second < 0) {
+    return undefined;
+  }
+  return line.slice(first + 1, second).replace(/\\/g, '/') || undefined;
+}
+
+export function toRelativePath(rawFile: string, root: string): string {
+  const normalized = rawFile.replace(/\\/g, '/');
+  if (path.isAbsolute(rawFile)) {
+    const rootNorm = root.replace(/\\/g, '/').replace(/\/$/, '');
+    if (normalized.toLowerCase().startsWith(rootNorm.toLowerCase() + '/')) {
+      return normalized.slice(rootNorm.length + 1);
+    }
+    // Multi-root workspaces / external directories: keep a path relative to the
+    // primary root (may start with `..`) so ctags symbols match scanned file keys.
+    const rel = path.relative(root, rawFile).replace(/\\/g, '/');
+    return rel || normalized;
+  }
+  return normalized;
 }
 
 /** Use the ctags search pattern to determine the exact line when no line number was emitted. */

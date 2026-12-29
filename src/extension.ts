@@ -154,7 +154,10 @@ export function activate(context: vscode.ExtensionContext): void {
         editor.revealRange(new vscode.Range(start, end), vscode.TextEditorRevealType.InCenter);
       });
     }),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => setupWorkspace(context))
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        setupWorkspace(context);
+        controller?.refreshWorkspaceRoots();
+      })
     );
 
     setupWorkspace(context);

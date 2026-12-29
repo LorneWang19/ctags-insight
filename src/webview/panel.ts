@@ -22,6 +22,8 @@ export class InsightWebviewController implements vscode.Disposable {
   private disposables: vscode.Disposable[] = [];
 
   private indexer!: CtagsIndexer;
+  private syncing = false;
+  private extraRoots: string[] = [];
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.disposables.push(
@@ -61,10 +63,15 @@ export class InsightWebviewController implements vscode.Disposable {
     this.addDirPanel?.dispose();
   }
 
-  getState(syncing = false): SidebarState {
+  getState(syncing = this.syncing): SidebarState {
     const config = vscode.workspace.getConfiguration('ctagsInsight');
     const folders = vscode.workspace.workspaceFolders || [];
-    const workspaceName = folders.length === 1 ? folders[0].name : (folders[0]?.name || 'Workspace');
+    const workspaceFile = vscode.workspace.workspaceFile;
+    const workspaceName = workspaceFile
+      ? path.basename(workspaceFile.fsPath, path.extname(workspaceFile.fsPath))
+      : folders.length > 1
+        ? `${folders[0].name} (+${folders.length - 1})`
+        : (folders[0]?.name || 'Workspace');
     if (!this.indexer) {
       return {
         symbolCount: 0, fileCount: 0, directoryCount: 0, engine: 'none',
@@ -113,6 +120,77 @@ export class InsightWebviewController implements vscode.Disposable {
     }
   }
 
+  /** Refresh root nodes when workspace folders change. */
+  refreshWorkspaceRoots(): void {
+    if (!this.indexer) {
+      return;
+    }
+    if (this.addDirPanel) {
+      this.post(this.addDirPanel.webview, {
+        type: 'directoryNodes',
+        path: '__root__',
+        nodes: this.getRootNodes()
+      });
+    }
+    this.broadcastState();
+  }
+
+  private isUnderWorkspaceRoot(abs: string): boolean {
+    const normalized = abs.replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
+    return (vscode.workspace.workspaceFolders || []).some(f => {
+      const root = f.uri.fsPath.replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
+      return normalized === root || normalized.startsWith(root + '/');
+    });
+  }
+
+  /** All workspace roots plus external directories in the project. */
+  getRootNodes(): DirectoryNode[] {
+    const cfg = this.indexer.settings.load();
+    const projectDirs = cfg.directories.map(d => this.indexer.settings.normalizeDirectory(d).toLowerCase());
+    const folders = vscode.workspace.workspaceFolders || [];
+    const primary = path.resolve(this.indexer.settings.workspaceRoot).toLowerCase();
+    const seen = new Set<string>();
+    const nodes: DirectoryNode[] = [];
+    const pushNode = (abs: string, name: string, rel: string): void => {
+      const key = abs.replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
+      if (seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      const lower = rel.toLowerCase();
+      nodes.push({
+        path: abs.replace(/\\/g, '/'),
+        name,
+        relative: rel,
+        isDirectory: true,
+        isRoot: true,
+        inProject: projectDirs.includes(lower),
+        hasProjectDescendant: projectDirs.some(d =>
+          d !== lower && (lower === '.' || d.startsWith(lower + '/')))
+      });
+    };
+
+    for (let i = 0; i < folders.length; i++) {
+      const abs = folders[i].uri.fsPath;
+      const rel = i === 0 || path.resolve(abs).toLowerCase() === primary
+        ? '.'
+        : this.indexer.settings.normalizeDirectory(abs);
+      pushNode(abs, folders[i].name, rel);
+    }
+    for (const d of cfg.directories) {
+      const abs = this.indexer.settings.resolve(d);
+      if (!this.isUnderWorkspaceRoot(abs)) {
+        pushNode(abs, path.basename(abs), this.indexer.settings.normalizeDirectory(abs));
+      }
+    }
+    for (const abs of this.extraRoots) {
+      if (!this.isUnderWorkspaceRoot(abs)) {
+        pushNode(abs, path.basename(abs), this.indexer.settings.normalizeDirectory(abs));
+      }
+    }
+    return nodes;
+  }
+
   openAddDirectory(): void {
     if (!this.indexer) {
       void vscode.window.showInformationMessage('Ctags Insight: 请先打开一个项目文件夹。');
@@ -124,7 +202,7 @@ export class InsightWebviewController implements vscode.Disposable {
       this.post(this.addDirPanel.webview, {
         type: 'directoryNodes',
         path: '__root__',
-        nodes: this.getDirectoryNodes(this.indexer.settings.workspaceRoot, '__root__')
+        nodes: this.getRootNodes()
       });
       return;
     }
@@ -135,7 +213,7 @@ export class InsightWebviewController implements vscode.Disposable {
       {
         enableScripts: true,
         retainContextWhenHidden: true,
-        localResourceRoots: [this.indexer.settings.fileUri.with({ path: path.dirname(this.indexer.settings.fileUri.fsPath) })]
+        localResourceRoots: (vscode.workspace.workspaceFolders || []).map(f => f.uri)
       }
     );
     this.addDirPanel = panel;
@@ -150,7 +228,7 @@ export class InsightWebviewController implements vscode.Disposable {
     this.post(panel.webview, {
       type: 'directoryNodes',
       path: '__root__',
-      nodes: this.getDirectoryNodes(this.indexer.settings.workspaceRoot, '__root__')
+      nodes: this.getRootNodes()
     });
   }
 
@@ -200,7 +278,7 @@ export class InsightWebviewController implements vscode.Disposable {
     void webview.postMessage(message);
   }
 
-  private getDirectoryNodes(absDir: string, requestPath: string): DirectoryNode[] {
+  private getDirectoryNodes(absDir: string, _requestPath: string): DirectoryNode[] {
     const cfg = this.indexer.settings.load();
     const projectDirs = cfg.directories.map(d => this.indexer.settings.normalizeDirectory(d).toLowerCase());
     const excludes = Array.from(new Set([...this.indexer.settings.excludePatterns, ...(cfg.excludePatterns || [])]));
@@ -220,7 +298,7 @@ export class InsightWebviewController implements vscode.Disposable {
       .sort((a, b) => a.name.localeCompare(b.name))
       .map(e => {
         const abs = path.join(absDir, e.name);
-        const relative = path.relative(root, abs).replace(/\\/g, '/') || '.';
+        const relative = this.indexer.settings.normalizeDirectory(abs);
         const lower = relative.toLowerCase();
         return {
           path: abs.replace(/\\/g, '/'),
@@ -229,7 +307,7 @@ export class InsightWebviewController implements vscode.Disposable {
           isDirectory: true,
           inProject: projectDirs.includes(lower),
           hasProjectDescendant: projectDirs.some(d =>
-            d !== lower && (lower === '.' || d.startsWith(lower + '/')))
+            d !== lower && d.startsWith(lower + '/'))
         };
       });
   }
@@ -301,19 +379,46 @@ export class InsightWebviewController implements vscode.Disposable {
         case 'openSettings':
           await vscode.commands.executeCommand('workbench.action.openSettings', 'ctagsInsight');
           break;
-        case 'requestNodes':
         case 'browseDirectories': {
-          const reqPath = msg.type === 'requestNodes' ? (msg.path || '__root__') : '__root__';
-          let abs = reqPath === '__root__'
-            ? this.indexer.settings.workspaceRoot
-            : this.indexer.settings.resolve(reqPath);
-          if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
-            abs = this.indexer.settings.workspaceRoot;
+          const picked = await vscode.window.showOpenDialog({
+            canSelectFiles: false,
+            canSelectFolders: true,
+            canSelectMany: true,
+            openLabel: 'Add Directory',
+            defaultUri: vscode.Uri.file(this.indexer.settings.workspaceRoot)
+          });
+          if (picked && picked.length > 0) {
+            const paths = picked.map(u => u.fsPath.replace(/\\/g, '/'));
+            for (const p of paths) {
+              if (!this.extraRoots.some(r => r.toLowerCase() === p.toLowerCase())) {
+                this.extraRoots.push(p);
+              }
+            }
+            this.post(webview, {
+              type: 'addRoots',
+              nodes: this.getRootNodes(),
+              selected: paths.map(p => this.indexer.settings.normalizeDirectory(p))
+            });
           }
+          break;
+        }
+        case 'requestNodes': {
+          const reqPath = msg.path || '__root__';
+          if (reqPath === '__root__') {
+            this.post(webview, {
+              type: 'directoryNodes',
+              path: '__root__',
+              nodes: this.getRootNodes()
+            });
+            break;
+          }
+          const abs = this.indexer.settings.resolve(reqPath);
           this.post(webview, {
             type: 'directoryNodes',
             path: reqPath,
-            nodes: this.getDirectoryNodes(abs, reqPath)
+            nodes: fs.existsSync(abs) && fs.statSync(abs).isDirectory()
+              ? this.getDirectoryNodes(abs, reqPath)
+              : []
           });
           break;
         }
@@ -336,25 +441,55 @@ export class InsightWebviewController implements vscode.Disposable {
       return;
     }
     log('INFO', `runSync start (${reason})`);
+    this.syncing = true;
     this.broadcastState();
-    this.postToSidebar({ type: 'status', text: 'Syncing project...', busy: true });
-    await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: 'Ctags Insight: Syncing project', cancellable: false },
-      async () => {
-        const stats = await this.indexer.sync(reason);
-        log('INFO', `runSync done (${reason}): symbols=${stats.symbolCount}, files=${stats.fileCount}, dirs=${stats.syncedDirectories.length}, engine=${stats.engine}, error=${stats.error || '-'}`);
-        this.postToSidebar({
-          type: 'status',
-          text: stats.syncedDirectories.length
-            ? `${stats.symbolCount} symbols · ${stats.fileCount} files`
-            : 'Add a directory to begin',
-          busy: false
-        });
-        if (stats.error) {
-          void vscode.window.showWarningMessage('Ctags Insight: ' + stats.error);
+    this.postToSidebar({ type: 'status', text: '正在同步项目...', busy: true });
+    let lastPercent = -1;
+    try {
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: reason === 'rebuild' ? 'Ctags Insight: 正在重建索引' : 'Ctags Insight: 正在同步项目',
+          cancellable: false
+        },
+        async progress => {
+          progress.report({ increment: 0, message: '准备中...' });
+          const stats = await this.indexer!.sync(reason, p => {
+            const pct = Math.max(0, Math.min(100, p.percentage));
+            const delta = lastPercent < 0 ? pct : Math.max(0, pct - lastPercent);
+            lastPercent = pct;
+            const fileText = p.currentFile ? ' · ' + p.currentFile : '';
+            const count = p.totalFiles > 0 ? ` (${p.processedFiles}/${p.totalFiles})` : '';
+            progress.report({
+              increment: delta,
+              message: `${p.message}${count}${fileText}`
+            });
+            this.postToSidebar({
+              type: 'status',
+              text: `${p.message}${pct}%${fileText}`,
+              busy: true
+            });
+          });
+          if (lastPercent < 100) {
+            progress.report({ increment: 100 - lastPercent, message: '同步完成' });
+          }
+          log('INFO', `runSync done (${reason}): symbols=${stats.symbolCount}, files=${stats.fileCount}, dirs=${stats.syncedDirectories.length}, engine=${stats.engine}, error=${stats.error || '-'}`);
+          this.postToSidebar({
+            type: 'status',
+            text: stats.syncedDirectories.length
+              ? `${stats.symbolCount} symbols · ${stats.fileCount} files`
+              : 'Add a directory to begin',
+            busy: false
+          });
+          if (stats.error) {
+            void vscode.window.showWarningMessage('Ctags Insight: ' + stats.error);
+          }
         }
-      }
-    );
+      );
+    } finally {
+      this.syncing = false;
+      this.broadcastState();
+    }
   }
 
   private postToSidebar(message: WebviewOutboundMessage): void {

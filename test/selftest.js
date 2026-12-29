@@ -200,7 +200,50 @@ async function main() {
   assert.strictEqual(sidebarView.type, 'webview', 'sidebar view declared as webview (required by VS Code >= 1.151)');
   const noWsHtml = require('../out/webview/html').noWorkspaceHtml(fakeWebview, 'n2');
   assert(noWsHtml.includes('打开一个项目文件夹'), 'no-workspace guidance html');
+  assert.strictEqual(manifest.icon, 'resources/insight-color.png', 'extension icon declared in manifest');
+  assert(fs.existsSync(path.join(__dirname, '..', manifest.icon)), 'extension icon file exists');
+  assert(adddir.includes('browseDirectories') && adddir.includes('addRoots'),
+    'add-directory dialog supports browsing external directories');
   console.log('[OK] view provider registered even without workspace folder');
+
+  // 7. sync progress + multi-root workspace
+  const multiRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'si-multi-'));
+  const rootA = path.join(multiRoot, 'rootA');
+  const rootB = path.join(multiRoot, 'rootB');
+  fs.mkdirSync(path.join(rootA, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(rootB, 'include'), { recursive: true });
+  fs.writeFileSync(path.join(rootA, 'src', 'a.h'), 'void FuncA();\n');
+  fs.writeFileSync(path.join(rootB, 'include', 'b.h'), 'void FuncB();\n');
+  const multiSettings = new ProjectSettings(rootA);
+  await multiSettings.save({ directories: ['src', path.join(rootB, 'include')], excludePatterns: [] });
+  const multiIndexer = new CtagsIndexer(ctx, multiSettings);
+  const progressEvents = [];
+  await multiIndexer.sync('selftest-multi', p => progressEvents.push(p));
+  assert(progressEvents.length > 0, 'progress events emitted during sync');
+  assert(progressEvents.some(p => p.currentFile && p.currentFile.length > 0), 'progress reports current file');
+  assert.strictEqual(progressEvents[progressEvents.length - 1].percentage, 100, 'progress reaches 100%');
+  const symA = multiIndexer.findDefinitions('FuncA')[0];
+  const symB = multiIndexer.findDefinitions('FuncB')[0];
+  assert(symA && symB, 'symbols from both workspace roots indexed');
+  assert(multiIndexer.fileUri(symA.file) && multiIndexer.fileUri(symB.file), 'cross-root symbol files resolve');
+  assert.notStrictEqual(symA.file, symB.file, 'cross-root file paths are distinct');
+
+  vscodeStub.workspace.workspaceFolders = [
+    { name: 'rootA', uri: { fsPath: rootA } },
+    { name: 'rootB', uri: { fsPath: rootB } }
+  ];
+  const { InsightWebviewController } = require('../out/webview/panel');
+  const panel = new InsightWebviewController({ subscriptions: [] });
+  panel.attachIndexer(multiIndexer);
+  const roots = panel.getRootNodes();
+  assert.strictEqual(roots.length, 2, 'two workspace root nodes');
+  assert.strictEqual(roots[0].relative, '.', 'primary root uses relative "."');
+  assert.strictEqual(roots[1].relative, rootB.replace(/\\/g, '/'), 'additional root uses absolute path');
+  assert(roots.every(r => r.isRoot), 'root nodes flagged isRoot');
+  panel.dispose();
+  multiIndexer.dispose();
+  fs.rmSync(multiRoot, { recursive: true, force: true });
+  console.log('[OK] sync progress + multi-root workspace');
 
   const ctags = await detectCtags();
   console.log('[INFO] ctags detected: ' + (ctags ? ctags.version : 'none (fallback scanner active)'));

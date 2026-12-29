@@ -48,7 +48,8 @@ export function isExcluded(relativePath: string, excludes: string[]): boolean {
 export function fallbackScan(
   directories: string[],
   excludes: string[],
-  workspaceRoot: string
+  workspaceRoot: string,
+  onFile?: (file: string) => void
 ): TagSymbol[] {
   const symbols: TagSymbol[] = [];
   const visited = new Set<string>();
@@ -85,6 +86,7 @@ export function fallbackScan(
             continue;
           }
           symbols.push(...scanFileContent(content, rel));
+          if (onFile) { onFile(rel); }
         } catch {
           // ignore unreadable files
         }
